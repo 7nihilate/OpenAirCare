@@ -1,0 +1,12 @@
+#!/bin/bash
+# Keep the AirPods as the audio output at 100 % volume. The Hearing Test
+# turns dB HL into a digital level with a table that assumes full system
+# volume, and the live session has no volume control to set it with.
+
+while sleep 2; do
+  pactl list short sinks 2>/dev/null | awk '$2 ~ /^bluez_output/ { print $2 }' | while read -r sink; do
+    pactl set-default-sink "$sink"
+    pactl set-sink-mute "$sink" 0
+    pactl set-sink-volume "$sink" 100%
+  done
+done

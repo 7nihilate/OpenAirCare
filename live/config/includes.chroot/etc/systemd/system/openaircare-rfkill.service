@@ -1,0 +1,11 @@
+[Unit]
+Description=Switch Bluetooth on for OpenAirCare (clear airplane mode)
+After=systemd-rfkill.service
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/rfkill unblock bluetooth
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,61 @@
+#!/bin/bash
+# First console of the live image: run the graphical session, and when it
+# cannot run, say in plain text what to try. Started from
+# /etc/profile.d/openaircare-live.sh after the automatic login.
+
+LOG=$HOME/openaircare-session.log
+RESULT=$HOME/.openaircare-result
+
+# One line on the first serial port, for live/smoke-test.sh. A PC without
+# a serial port just drops it.
+mark() {
+  timeout 2 sudo -n sh -c "echo 'OPENAIRCARE-LIVE: $1' > /dev/ttyS0" 2>/dev/null || true
+}
+
+shutting_down() {
+  [[ "$(systemctl is-system-running 2>/dev/null)" == stopping ]]
+}
+
+while :; do
+  rm -f "$RESULT"
+  startx /usr/local/bin/openaircare-session -- vt1 -keeptty -nolisten tcp >"$LOG" 2>&1
+
+  if shutting_down; then
+    sleep infinity
+  fi
+  if [[ "$(cat "$RESULT" 2>/dev/null)" == poweroff ]]; then
+    systemctl poweroff
+    sleep infinity
+  fi
+
+  mark "session failed"
+  clear
+  cat <<'EOF'
+
+  OpenAirCare could not start on this computer.
+
+  What to try:
+
+    1. Restart and choose "OpenAirCare (safe graphics)" in the boot menu.
+    2. If that entry was already used, this computer's graphics are not
+       supported. Another computer will work with the same stick.
+
+  Type one of these and press Enter:
+
+    again    try to start OpenAirCare again
+    restart  restart the computer
+    off      shut the computer down
+    log      show the technical log
+
+EOF
+  while :; do
+    read -r -p "  > " answer || answer=again
+    case "${answer,,}" in
+      again | "") break ;;
+      restart) systemctl reboot; sleep infinity ;;
+      off) systemctl poweroff; sleep infinity ;;
+      log) tail -n 40 "$LOG" ;;
+      *) echo "  Type again, restart, off or log." ;;
+    esac
+  done
+done

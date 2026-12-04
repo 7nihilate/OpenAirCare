@@ -7,6 +7,8 @@
 pub use makepad_widgets;
 
 mod hearing_test;
+mod live;
+mod resources;
 mod settings;
 mod setup;
 mod tone;
@@ -21,6 +23,7 @@ use airpods_proto::ListeningMode;
 use makepad_widgets::*;
 
 use crate::hearing_test::{Presentation, TestRunner};
+use crate::live::PowerAction;
 use crate::settings::Settings;
 use crate::setup::{SetupAction, SetupDone};
 use crate::tone::{db_hl_to_amp, Ear, ToneShared, BURST_SECS};
@@ -106,11 +109,17 @@ script_mod! {
 
                                 H3{text: "1. Bluetooth"}
                                 setup_bt_label := Label{width: Fill text: "Checking Bluetooth..."}
-                                Label{
-                                    width: Fill
-                                    text: "Set up Bluetooth asks for your password, then restarts Bluetooth: mice, keyboards and headphones on Bluetooth drop for a few seconds."
+                                // Hidden in live mode: the image is already set up.
+                                setup_apply_view := View{
+                                    width: Fill height: Fit
+                                    flow: Down
+                                    spacing: 8
+                                    Label{
+                                        width: Fill
+                                        text: "Set up Bluetooth asks for your password, then restarts Bluetooth: mice, keyboards and headphones on Bluetooth drop for a few seconds."
+                                    }
+                                    setup_apply_btn := Button{text: "Set up Bluetooth"}
                                 }
-                                setup_apply_btn := Button{text: "Set up Bluetooth"}
 
                                 Hr{}
                                 H3{text: "2. AirPods"}
@@ -370,6 +379,17 @@ script_mod! {
                                 reset_btn := Button{text: "Reset adjustments"}
                             }
                         }
+
+                        // Live USB image only (`OPENAIRCARE_LIVE`): there is
+                        // no desktop to shut the computer down from.
+                        live_bar := View{
+                            visible: false
+                            width: Fill height: Fit
+                            flow: Right spacing: 8 align: Align{x: 0.0 y: 0.5}
+                            live_label := Label{width: Fill text: "OpenAirCare Live: nothing is saved on this computer."}
+                            live_restart_btn := Button{text: "Restart"}
+                            live_shutdown_btn := Button{text: "Shut down"}
+                        }
                     }
 
                     // Shown when the amplification slider is released above
@@ -588,6 +608,18 @@ pub struct App {
     /// they still hold the old identity and need pairing again.
     #[rust]
     repair_hint: bool,
+    /// Running as the session of the live USB image (see `live.rs`).
+    #[rust]
+    live: bool,
+    /// Live mode: looks for a Bluetooth adapter again while none is found.
+    #[rust]
+    adapter_poll_timer: Timer,
+    /// Live mode: fires once the buds had time to be restored, then the
+    /// computer shuts down or restarts.
+    #[rust]
+    power_timer: Timer,
+    #[rust]
+    power_pending: Option<PowerAction>,
 }
 
 /// Tab buttons with their pages, in display order.
@@ -633,6 +665,10 @@ fn manual_right_ids() -> [&'static [LiveId]; 8] {
         ids!(ht_m_r_0), ids!(ht_m_r_1), ids!(ht_m_r_2), ids!(ht_m_r_3),
         ids!(ht_m_r_4), ids!(ht_m_r_5), ids!(ht_m_r_6), ids!(ht_m_r_7),
     ]
+}
+
+fn init_log() {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).try_init();
 }
 
 fn make_transport() -> Arc<dyn Transport> {
@@ -1002,6 +1038,22 @@ impl App {
         }
     }
 
+    /// Live mode: put the buds back, then shut the computer down or restart
+    /// it. The power command waits for `power_timer`, because the restore
+    /// commands leave on the session thread.
+    fn request_power(&mut self, cx: &mut Cx, action: PowerAction) {
+        self.end_test(cx);
+        self.settings.save();
+        self.power_pending = Some(action);
+        let text = match action {
+            PowerAction::ShutDown => "Shutting down...",
+            PowerAction::Restart => "Restarting...",
+        };
+        self.ui.label(cx, ids!(live_label)).set_text(cx, text);
+        self.power_timer = cx.start_timeout(live::POWER_DELAY_SECS);
+        self.ui.redraw(cx);
+    }
+
     fn set_setup_msg(&mut self, cx: &mut Cx, text: &str) {
         self.ui.label(cx, ids!(setup_msg_label)).set_text(cx, text);
     }
@@ -1055,6 +1107,12 @@ impl App {
                 if host.paired_airpods.is_empty() {
                     self.repair_hint = false;
                 }
+                cx.stop_timer(self.adapter_poll_timer);
+                self.adapter_poll_timer = if self.live && host.adapter_error.is_some() {
+                    cx.start_timeout(live::ADAPTER_POLL_SECS)
+                } else {
+                    Timer::default()
+                };
                 self.host = Some(host);
                 self.maybe_open_setup(cx);
             }
@@ -1101,9 +1159,14 @@ impl App {
 
     /// Refresh the Setup tab from `host` and the scan / pairing state.
     fn update_setup_ui(&mut self, cx: &mut Cx) {
-        let (bt_text, needs_apply, adapter_ok) = match &self.host {
+        let (mut bt_text, needs_apply, adapter_ok) = match &self.host {
             None => ("Checking Bluetooth...".to_string(), false, false),
             Some(h) => match (&h.adapter_error, h.apple_identity, &h.socket_error) {
+                (Some(e), _, _) if self.live => (
+                    format!("No working Bluetooth adapter was found ({e}). Switch Bluetooth on if this computer has a wireless switch or key, or plug in a USB Bluetooth adapter. It is picked up by itself."),
+                    false,
+                    false,
+                ),
                 (Some(e), _, _) => (
                     format!("No Bluetooth adapter was found ({e}). Check that Bluetooth is installed (package bluez) and switched on, then press Check again."),
                     false,
@@ -1122,6 +1185,11 @@ impl App {
                 (None, true, None) => ("Done: Bluetooth identifies as an Apple device.".to_string(), false, true),
             },
         };
+        if self.live {
+            if let Some(name) = self.host.as_ref().and_then(|h| h.adapter_name.as_deref()) {
+                bt_text.push_str(&format!(" Bluetooth adapter in use: {name}."));
+            }
+        }
         self.ui.label(cx, ids!(setup_bt_label)).set_text(cx, &bt_text);
         self.ui.button(cx, ids!(setup_apply_btn)).set_enabled(cx, needs_apply && !self.setup_busy);
         self.ui.button(cx, ids!(setup_undo_btn)).set_enabled(cx, !self.setup_busy);
@@ -1396,7 +1464,7 @@ fn format_db(v: f32) -> String {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
-        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).try_init();
+        init_log();
         self.settings = Settings::load();
 
         self.ui.radio_button(cx, ids!(tab_status)).set_active(cx, true, Animate::No);
@@ -1410,6 +1478,14 @@ impl MatchEvent for App {
             self.ui.slider(cx, ids!(ht_offset_slider)).set_value(cx, off as f64);
         }
         tone::install(cx, self.tone.clone());
+        self.live = live::enabled();
+        if self.live {
+            // Nothing to set up or undo on the read-only image.
+            self.ui.view(cx, ids!(setup_apply_view)).set_visible(cx, false);
+            self.ui.button(cx, ids!(setup_menu_btn)).set_visible(cx, false);
+            self.ui.button(cx, ids!(setup_undo_btn)).set_visible(cx, false);
+            self.ui.view(cx, ids!(live_bar)).set_visible(cx, true);
+        }
         self.update_test_ui(cx);
         self.update_setup_ui(cx);
 
@@ -1455,6 +1531,20 @@ impl MatchEvent for App {
     fn handle_timer(&mut self, cx: &mut Cx, e: &TimerEvent) {
         if self.test_timer.is_timer(e).is_some() {
             self.on_test_timer(cx);
+        }
+        if self.adapter_poll_timer.is_timer(e).is_some() {
+            self.adapter_poll_timer = Timer::default();
+            self.send(Command::CheckSetup);
+        }
+        if self.power_timer.is_timer(e).is_some() {
+            self.power_timer = Timer::default();
+            if let Some(action) = self.power_pending.take() {
+                if let Err(e) = live::power(action) {
+                    self.push_log(cx, format!("live: {e}"));
+                    self.ui.label(cx, ids!(live_label)).set_text(cx, &e);
+                    self.ui.redraw(cx);
+                }
+            }
         }
     }
 
@@ -1518,6 +1608,20 @@ impl MatchEvent for App {
             let page = tabs()[i].1;
             self.ui.page_flip(cx, ids!(pages)).set_active_page(cx, page);
             self.ui.redraw(cx);
+        }
+
+        // ---- live image: shut down / restart ----
+        if self.live && self.power_pending.is_none() {
+            let action = if self.ui.button(cx, ids!(live_shutdown_btn)).clicked(actions) {
+                Some(PowerAction::ShutDown)
+            } else if self.ui.button(cx, ids!(live_restart_btn)).clicked(actions) {
+                Some(PowerAction::Restart)
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                self.request_power(cx, action);
+            }
         }
 
         // ---- setup page ----
@@ -1733,6 +1837,13 @@ impl MatchEvent for App {
 
 impl AppMain for App {
     fn script_mod(vm: &mut ScriptVm) -> ScriptValue {
+        init_log();
+        // Fonts shipped with the app (see resources.rs). This has to come
+        // first: the widget library loads its fonts while it registers.
+        let cx = vm.cx_mut();
+        if cx.package_root.is_none() {
+            cx.package_root = resources::package_root();
+        }
         crate::makepad_widgets::script_mod(vm);
         self::script_mod(vm)
     }

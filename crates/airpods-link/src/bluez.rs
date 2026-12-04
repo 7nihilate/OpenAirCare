@@ -12,7 +12,13 @@ use log::{debug, error, info, warn};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::transport::{looks_like_airpods, BoxFuture, DeviceEntry, HostStatus, Link, LinkError, Transport};
+use crate::transport::{
+    looks_like_airpods, pick_adapter, AdapterFacts, BoxFuture, DeviceEntry, HostStatus, Link, LinkError, Transport,
+};
+
+/// Names the adapter to use (`hci1`, or its address) on a computer with
+/// more than one, instead of the automatic choice.
+const ADAPTER_ENV: &str = "OPENAIRCARE_ADAPTER";
 
 /// Apple's Bluetooth SIG company ID, as set by `DeviceID = bluetooth:004C:...`.
 const APPLE_VENDOR_ID: u32 = 0x004C;
@@ -50,9 +56,55 @@ fn adapter_err(e: bluer::Error) -> LinkError {
     LinkError::Adapter(e.to_string())
 }
 
-async fn default_adapter() -> Result<bluer::Adapter, LinkError> {
+/// The adapter to work with: see [`pick_adapter`] for the rule. With a
+/// `target`, "has the AirPods" means that one device is paired there, so a
+/// connect goes out through the adapter that holds its link key.
+async fn choose_adapter(target: Option<Address>) -> Result<bluer::Adapter, LinkError> {
     let session = bluer::Session::new().await.map_err(adapter_err)?;
-    session.default_adapter().await.map_err(adapter_err)
+    let names = session.adapter_names().await.map_err(adapter_err)?;
+    let mut adapters = Vec::new();
+    let mut facts = Vec::new();
+    for name in names {
+        let Ok(adapter) = session.adapter(&name) else { continue };
+        let has_airpods = match target {
+            Some(addr) => match adapter.device(addr) {
+                Ok(device) => device.is_paired().await.unwrap_or(false),
+                Err(_) => false,
+            },
+            None => known_devices(&adapter)
+                .await
+                .map(|devs| devs.iter().any(|d| d.paired && looks_like_airpods(d)))
+                .unwrap_or(false),
+        };
+        facts.push(AdapterFacts {
+            name,
+            address: adapter.address().await.map(|a| a.to_string()).unwrap_or_default(),
+            powered: adapter.is_powered().await.unwrap_or(false),
+            has_airpods,
+        });
+        adapters.push(adapter);
+    }
+    let wanted = std::env::var(ADAPTER_ENV).ok();
+    let i = pick_adapter(&facts, wanted.as_deref())?;
+    debug!("using Bluetooth adapter {} of {}", facts[i].name, facts.len());
+    Ok(adapters.swap_remove(i))
+}
+
+/// The local address an L2CAP connect to `target` has to start from, or
+/// `None` to leave the routing to the kernel. An unbound socket goes out
+/// through the first adapter, which is only wrong when there are several.
+async fn source_address(target: Address) -> Option<Address> {
+    let session = bluer::Session::new().await.ok()?;
+    if session.adapter_names().await.ok()?.len() < 2 {
+        return None;
+    }
+    match choose_adapter(Some(target)).await {
+        Ok(adapter) => adapter.address().await.ok(),
+        Err(e) => {
+            warn!("cannot choose a Bluetooth adapter, letting the kernel choose: {e}");
+            None
+        }
+    }
 }
 
 fn parse_addr(mac: &str) -> Result<Address, LinkError> {
@@ -91,7 +143,7 @@ impl Transport for BluezTransport {
 
     fn devices(&self) -> BoxFuture<'_, Result<Vec<DeviceEntry>, LinkError>> {
         Box::pin(async {
-            let adapter = default_adapter().await?;
+            let adapter = choose_adapter(None).await?;
             let mut out = known_devices(&adapter).await?;
             // AirPods first, then connected devices.
             out.sort_by_key(|d| (!d.is_airpods, !d.connected));
@@ -109,13 +161,14 @@ impl Transport for BluezTransport {
                     st.socket_error = Some(e.to_string());
                 }
             }
-            let adapter = match default_adapter().await {
+            let adapter = match choose_adapter(None).await {
                 Ok(a) => a,
                 Err(e) => {
                     st.adapter_error = Some(e.to_string());
                     return st;
                 }
             };
+            st.adapter_name = Some(adapter.name().to_string());
             st.powered = adapter.is_powered().await.unwrap_or(false);
             st.apple_identity = matches!(adapter.modalias().await, Ok(Some(m)) if m.vendor == APPLE_VENDOR_ID);
             if let Ok(devs) = known_devices(&adapter).await {
@@ -127,7 +180,7 @@ impl Transport for BluezTransport {
 
     fn scan(&self, secs: u64) -> BoxFuture<'_, Result<Vec<DeviceEntry>, LinkError>> {
         Box::pin(async move {
-            let adapter = default_adapter().await?;
+            let adapter = choose_adapter(None).await?;
             if !adapter.is_powered().await.unwrap_or(false) {
                 adapter.set_powered(true).await.map_err(adapter_err)?;
             }
@@ -151,7 +204,7 @@ impl Transport for BluezTransport {
     fn pair<'a>(&'a self, mac: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
         Box::pin(async move {
             let addr = parse_addr(mac)?;
-            let adapter = default_adapter().await?;
+            let adapter = choose_adapter(None).await?;
             let device = adapter.device(addr).map_err(adapter_err)?;
             info!("pairing with {addr}");
             if !device.is_paired().await.unwrap_or(false) {
@@ -176,7 +229,7 @@ impl Transport for BluezTransport {
     fn forget<'a>(&'a self, mac: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
         Box::pin(async move {
             let addr = parse_addr(mac)?;
-            let adapter = default_adapter().await?;
+            let adapter = choose_adapter(Some(addr)).await?;
             info!("removing pairing with {addr}");
             adapter.remove_device(addr).await.map_err(adapter_err)
         })
@@ -184,10 +237,9 @@ impl Transport for BluezTransport {
 
     fn bounce<'a>(&'a self, mac: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
         Box::pin(async move {
-            let addr = mac.parse::<Address>().map_err(|e| LinkError::Other(format!("bad address {mac}: {e}")))?;
-            let session = bluer::Session::new().await.map_err(|e| LinkError::Adapter(e.to_string()))?;
-            let adapter = session.default_adapter().await.map_err(|e| LinkError::Adapter(e.to_string()))?;
-            let device = adapter.device(addr).map_err(|e| LinkError::Adapter(e.to_string()))?;
+            let addr = parse_addr(mac)?;
+            let adapter = choose_adapter(Some(addr)).await?;
+            let device = adapter.device(addr).map_err(adapter_err)?;
             info!("bouncing ACL link to {addr}");
             device.disconnect().await.map_err(|e| LinkError::Adapter(e.to_string()))
         })
@@ -202,6 +254,12 @@ impl Transport for BluezTransport {
             let target = SocketAddr::new(addr, AddressType::BrEdr, psm);
             let socket = Socket::new_seq_packet()
                 .map_err(|e| LinkError::Connect { psm, msg: format!("socket: {e}") })?;
+            if let Some(local) = source_address(addr).await {
+                debug!("PSM {psm:#06x}: connecting from adapter {local}");
+                if let Err(e) = socket.bind(SocketAddr::new(local, AddressType::BrEdr, 0)) {
+                    warn!("could not bind to adapter {local}, letting the kernel choose: {e}");
+                }
+            }
             let seq = match timeout(CONNECT_TIMEOUT, socket.connect(target)).await {
                 Ok(Ok(s)) => Arc::new(s),
                 Ok(Err(e)) => return Err(LinkError::Connect { psm, msg: explain_connect_error(&e) }),

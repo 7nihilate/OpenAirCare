@@ -1,6 +1,9 @@
 # Rust build artifacts
 /target/
 
+# Live USB images (live/build.sh output)
+/openaircare-live-*
+
 # Editor / OS
 .vscode/
 .idea/

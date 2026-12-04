@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- OpenAirCare Live: one window, no title bar, as tall as the screen and
+     centred. No keyboard shortcuts and no desktop menu: there is nothing
+     else in the session to switch to. -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus>
+    <focusNew>yes</focusNew>
+    <followMouse>no</followMouse>
+  </focus>
+  <desktops>
+    <number>1</number>
+  </desktops>
+  <keyboard>
+  </keyboard>
+  <mouse>
+    <context name="Client">
+      <mousebind button="Left" action="Press">
+        <action name="Focus"/>
+        <action name="Raise"/>
+      </mousebind>
+    </context>
+  </mouse>
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <maximized>vertical</maximized>
+      <position force="yes">
+        <x>center</x>
+        <y>0</y>
+      </position>
+      <focus>yes</focus>
+    </application>
+  </applications>
+</openbox_config>

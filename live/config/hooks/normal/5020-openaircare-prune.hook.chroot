@@ -1,0 +1,30 @@
+#!/bin/bash
+# Keep the download small: the image never uses Wi-Fi, so drop the Wi-Fi
+# firmware that shares packages with the Bluetooth firmware, and the
+# manuals and translations nobody can open in a kiosk session.
+set -euo pipefail
+
+FW=/lib/firmware
+
+echo "I: OpenAirCare: firmware before pruning: $(du -sh "$FW" | cut -f1)"
+
+# Wi-Fi only. Bluetooth lives in intel/ibt-*, rtl_bt/, qca/, ar3k/,
+# brcm/*.hcd and mediatek/**/BT_*, which are left alone.
+rm -rf \
+  "$FW"/iwlwifi-* "$FW"/intel/iwlwifi \
+  "$FW"/ath9k_htc "$FW"/ath10k "$FW"/ath11k "$FW"/ath12k "$FW"/ath6k "$FW"/wil6210* \
+  "$FW"/rtlwifi "$FW"/rtw88 "$FW"/rtw89 "$FW"/rtl_nic \
+  "$FW"/brcm/brcmfmac* "$FW"/cypress
+if [[ -d "$FW/mediatek" ]]; then
+  find "$FW/mediatek" -type f ! -name 'BT_*' -delete
+  find "$FW/mediatek" -depth -type d -empty -delete
+fi
+
+echo "I: OpenAirCare: firmware after pruning: $(du -sh "$FW" | cut -f1)"
+du -sm "$FW"/* 2>/dev/null | sort -n | tail -12 | sed 's/^/I:   /'
+
+# Licences (copyright files) stay; changelogs, manuals and translations go.
+rm -rf /usr/share/man/* /usr/share/info/* /usr/share/lintian /usr/share/doc-base
+find /usr/share/doc -type f ! -name 'copyright' -delete
+find /usr/share/doc -depth -type d -empty -delete
+find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' -exec rm -rf {} +

@@ -1,0 +1,87 @@
+#!/bin/bash
+# Replace live-build's boot menus with the three OpenAirCare entries.
+# Runs after the bootloaders are in place and before the ISO is written.
+set -euo pipefail
+
+# live-build starts binary hooks inside binary/; cope with the parent too.
+if [[ -d live ]]; then
+  B=.
+elif [[ -d binary/live ]]; then
+  B=binary
+else
+  echo "E: OpenAirCare: cannot find the image tree from $PWD" >&2
+  exit 1
+fi
+
+kernel=$(cd "$B/live" && ls vmlinuz* | sort | tail -1)
+initrd=$(cd "$B/live" && ls initrd.img* | sort | tail -1)
+[[ -n "$kernel" && -n "$initrd" ]] || { echo "E: OpenAirCare: no kernel in $B/live" >&2; exit 1; }
+
+BASE="boot=live components quiet"
+SAFE="$BASE nomodeset openaircare.safe"
+RAM="$BASE toram"
+
+# --- UEFI (GRUB). config.cfg is live-build's own screen and font setup.
+if [[ -d "$B/boot/grub" ]]; then
+  cat > "$B/boot/grub/grub.cfg" <<EOF
+if [ -e /boot/grub/config.cfg ]; then
+  source /boot/grub/config.cfg
+fi
+set default=0
+set timeout=3
+
+menuentry "OpenAirCare" {
+  linux /live/$kernel $BASE
+  initrd /live/$initrd
+}
+menuentry "OpenAirCare (safe graphics)" {
+  linux /live/$kernel $SAFE
+  initrd /live/$initrd
+}
+menuentry "OpenAirCare (run from RAM, the stick can be removed)" {
+  linux /live/$kernel $RAM
+  initrd /live/$initrd
+}
+EOF
+  echo "I: OpenAirCare: wrote the GRUB menu"
+fi
+
+# --- legacy BIOS (isolinux)
+for dir in "$B/isolinux" "$B/syslinux"; do
+  [[ -d "$dir" ]] || continue
+  if [[ -e "$dir/vesamenu.c32" ]]; then
+    ui="UI vesamenu.c32"
+  elif [[ -e "$dir/menu.c32" ]]; then
+    ui="UI menu.c32"
+  else
+    ui="PROMPT 1"
+  fi
+  cfg=$dir/isolinux.cfg
+  [[ -e "$dir/syslinux.cfg" && ! -e "$cfg" ]] && cfg=$dir/syslinux.cfg
+  cat > "$cfg" <<EOF
+$ui
+DEFAULT openaircare
+TIMEOUT 30
+MENU TITLE OpenAirCare Live
+
+LABEL openaircare
+  MENU LABEL OpenAirCare
+  MENU DEFAULT
+  LINUX /live/$kernel
+  INITRD /live/$initrd
+  APPEND $BASE
+
+LABEL safe
+  MENU LABEL OpenAirCare (safe graphics)
+  LINUX /live/$kernel
+  INITRD /live/$initrd
+  APPEND $SAFE
+
+LABEL ram
+  MENU LABEL OpenAirCare (run from RAM, the stick can be removed)
+  LINUX /live/$kernel
+  INITRD /live/$initrd
+  APPEND $RAM
+EOF
+  echo "I: OpenAirCare: wrote the BIOS menu ($cfg)"
+done

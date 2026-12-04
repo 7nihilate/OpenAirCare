@@ -2,6 +2,8 @@
 
 Download a release, unpack it, and open the app. Its **Setup** tab configures Bluetooth so AirPods will open Hearing Health, and pairs them.
 
+No Linux on this computer? Use the bootable USB stick instead: [LIVE-USB.md](LIVE-USB.md).
+
 OpenAirCare is not a medical device. Read the safety notice in [README.md](README.md). The app asks you to accept it before connecting.
 
 ## Setup

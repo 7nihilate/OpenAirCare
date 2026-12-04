@@ -1,0 +1,13 @@
+// OpenAirCare Live: the person at the computer may shut it down or restart
+// it from the app, whatever else is logged in on the other consoles.
+polkit.addRule(function (action, subject) {
+    var ids = [
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions"
+    ];
+    if (ids.indexOf(action.id) >= 0 && subject.local) {
+        return polkit.Result.YES;
+    }
+});

@@ -20,6 +20,8 @@ audio profile settings that AirPods Pro 2 / AirPods Pro 3 already expose over
 Bluetooth. It adds no audio processing of its own; it only relays settings to
 the earbuds' firmware.
 
+**No Linux on your computer?** [OpenAirCare Live](LIVE-USB.md) is a USB stick image that starts a PC straight into the app. Nothing is installed and the PC's disk is not touched.
+
 To install a prebuilt app, download a [release](https://github.com/brettpreston/OpenAirCare/releases), unpack it, and open `openaircare`. Its **Setup** tab configures Bluetooth and pairs the AirPods; `./setup.sh` does the same from a terminal and also installs missing libraries. See [SETUP.md](SETUP.md). Building from source is under [Build & run](#build--run).
 
 - toggle the earbuds' built-in transparency audio profile — shown in the app
@@ -111,6 +113,7 @@ openaircare/
   crates/airpods-link    BlueZ L2CAP transport (Linux) + session state machine,
                          plus a `mock` fake-AirPods for development on any OS
   app/                   the Makepad UI
+  live/                  the bootable USB image (Debian live-build config, see LIVE-USB.md)
 ```
 
 ## Prerequisites (Linux)
@@ -158,6 +161,17 @@ cargo run -p openaircare --release          # real BlueZ backend
 cargo run -p openaircare --features mock    # fake AirPods, no hardware
 ```
 
+A binary copied to another computer needs the app's fonts beside it, or it
+opens with no text: Makepad reads them from files at run time, and a plain
+build only knows where they are on the machine that built it. Collect them
+into `resources/` next to the program:
+
+```bash
+./collect-resources.sh target/release/resources
+```
+
+The app uses `resources/` beside itself, then `/usr/share/openaircare/resources`.
+
 Environment knobs:
 
 | variable | effect |
@@ -165,6 +179,9 @@ Environment knobs:
 | `RUST_LOG=debug` | log every AACP/ATT packet (hex) to stderr |
 | `MAKEPAD_GPU=gl` | force the OpenGL ES backend if Vulkan misbehaves |
 | `MAKEPAD=linux_direct` (build-time) | render straight to DRM/KMS without X11/Wayland (kiosk Pi) |
+| `OPENAIRCARE_ADAPTER=hci1` | use this Bluetooth adapter (name or address) on a computer with more than one, instead of the automatic choice |
+| `OPENAIRCARE_LIVE=1` | live-image mode: hides the Setup tab's password actions and adds Shut down / Restart (set by the USB image's session) |
+| `OPENAIRCARE_RESOURCES=DIR` | read the fonts from `DIR` (the directory holding `makepad_widgets/`) |
 | `OPENAIRCARE_MOCK_FRESH=1` | with `--features mock`: start as a computer that was never set up, to try the Setup tab |
 | `OPENAIRCARE_ATT_SCAN=1` | "Reload from AirPods" also reads ATT handles 0x0001-0x0060 and logs them (find where a firmware keeps a value; diff two runs) |
 
@@ -224,6 +241,12 @@ about 5 minutes on a Pi 5 (8 GB); the debug build of makepad about 10.
   `bluetooth` group. The group applies the next time you log in. Move the
   app into your home directory if it is on a USB stick. Those disks ignore
   the Bluetooth permission the script sets on the file.
+- **The window opens but shows no text** - the fonts are missing. This
+  happens to a binary that was copied from the computer that built it without
+  its `resources/` directory (see [Build & run](#build--run)).
+- **Wrong Bluetooth adapter** - with more than one adapter the app uses one
+  that is switched on, preferring the one the AirPods are paired with. Set
+  `OPENAIRCARE_ADAPTER=hci1` (or the adapter's address) to choose.
 - **Wrong device picked** - the app connects to the first *connected* device
   advertising the AACP UUID `74ec2172-0bad-4d01-8f77-997b2be0722a`. Use the
   MAC field on the Status page to force a specific one.

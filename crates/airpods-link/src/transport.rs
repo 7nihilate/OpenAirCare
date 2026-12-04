@@ -49,6 +49,8 @@ pub struct DeviceEntry {
 pub struct HostStatus {
     /// `None` when a Bluetooth adapter was found, otherwise why not.
     pub adapter_error: Option<String>,
+    /// The adapter in use (`hci0`), chosen by [`pick_adapter`].
+    pub adapter_name: Option<String>,
     pub powered: bool,
     /// The adapter advertises Apple's vendor ID (`DeviceID = bluetooth:004C:...`).
     /// AirPods refuse the Hearing Health channel (PSM 31) without it.
@@ -72,6 +74,55 @@ impl HostStatus {
 /// talked to the device, so fall back to the name.
 pub fn looks_like_airpods(d: &DeviceEntry) -> bool {
     d.is_airpods || d.name.to_ascii_lowercase().contains("airpods")
+}
+
+/// What [`pick_adapter`] needs to know about one Bluetooth adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterFacts {
+    /// BlueZ name, `hci0`.
+    pub name: String,
+    /// `XX:XX:XX:XX:XX:XX`, empty if it could not be read.
+    pub address: String,
+    pub powered: bool,
+    /// AirPods are paired with this adapter (or, when connecting, the
+    /// device being connected to is).
+    pub has_airpods: bool,
+}
+
+/// `hci10` sorts after `hci2`.
+fn adapter_order(name: &str) -> (u32, &str) {
+    let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+    (digits.parse().unwrap_or(u32::MAX), name)
+}
+
+/// Choose which adapter to use and return its index in `adapters`.
+///
+/// `wanted` (the `OPENAIRCARE_ADAPTER` variable) names one by `hciN` or by
+/// address and always wins. Otherwise an adapter that is switched on beats
+/// one that is not (a built-in chip without firmware never powers up), then
+/// one that already has the AirPods paired, then the lowest name.
+pub fn pick_adapter(adapters: &[AdapterFacts], wanted: Option<&str>) -> Result<usize, LinkError> {
+    if adapters.is_empty() {
+        return Err(LinkError::Adapter("no Bluetooth adapter found".into()));
+    }
+    if let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
+        return adapters
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(wanted) || a.address.eq_ignore_ascii_case(wanted))
+            .ok_or_else(|| {
+                let names: Vec<&str> = adapters.iter().map(|a| a.name.as_str()).collect();
+                LinkError::Adapter(format!(
+                    "OPENAIRCARE_ADAPTER={wanted} is not a Bluetooth adapter on this computer (found: {})",
+                    names.join(", ")
+                ))
+            });
+    }
+    let best = adapters
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, a)| (!a.powered, !a.has_airpods, adapter_order(&a.name)))
+        .map(|(i, _)| i);
+    Ok(best.unwrap_or(0))
 }
 
 fn unsupported<T>() -> Result<T, LinkError> {
@@ -128,5 +179,65 @@ pub trait Transport: Send + Sync {
     /// Remove the pairing with `mac`.
     fn forget<'a>(&'a self, _mac: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
         Box::pin(async { unsupported() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(name: &str, powered: bool, has_airpods: bool) -> AdapterFacts {
+        let n = name.trim_start_matches("hci");
+        AdapterFacts { name: name.into(), address: format!("00:11:22:33:44:{n:0>2}"), powered, has_airpods }
+    }
+
+    #[test]
+    fn no_adapters_is_an_error() {
+        assert!(matches!(pick_adapter(&[], None), Err(LinkError::Adapter(_))));
+        assert!(matches!(pick_adapter(&[], Some("hci0")), Err(LinkError::Adapter(_))));
+    }
+
+    #[test]
+    fn a_single_adapter_is_used_even_when_off() {
+        assert_eq!(pick_adapter(&[adapter("hci0", false, false)], None).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_powered_adapter_beats_one_that_is_off() {
+        // Built-in chip without firmware, plus a working dongle.
+        let list = [adapter("hci0", false, false), adapter("hci1", true, false)];
+        assert_eq!(pick_adapter(&list, None).unwrap(), 1);
+        // Even when the AirPods were once paired with the dead one.
+        let list = [adapter("hci0", false, true), adapter("hci1", true, false)];
+        assert_eq!(pick_adapter(&list, None).unwrap(), 1);
+    }
+
+    #[test]
+    fn paired_airpods_break_the_tie() {
+        let list = [adapter("hci0", true, false), adapter("hci1", true, true)];
+        assert_eq!(pick_adapter(&list, None).unwrap(), 1);
+    }
+
+    #[test]
+    fn otherwise_the_lowest_name_wins_numerically() {
+        let list = [adapter("hci10", true, false), adapter("hci2", true, false)];
+        assert_eq!(pick_adapter(&list, None).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_override_wins_by_name_or_address() {
+        let list = [adapter("hci0", true, true), adapter("hci1", false, false)];
+        assert_eq!(pick_adapter(&list, Some("hci1")).unwrap(), 1);
+        assert_eq!(pick_adapter(&list, Some(" HCI1 ")).unwrap(), 1);
+        assert_eq!(pick_adapter(&list, Some("00:11:22:33:44:01")).unwrap(), 1);
+        // Blank means unset.
+        assert_eq!(pick_adapter(&list, Some("  ")).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_unknown_override_names_what_exists() {
+        let list = [adapter("hci0", true, false)];
+        let err = pick_adapter(&list, Some("hci7")).unwrap_err().to_string();
+        assert!(err.contains("hci7") && err.contains("hci0"), "{err}");
     }
 }

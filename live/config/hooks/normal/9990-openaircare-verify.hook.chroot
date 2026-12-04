@@ -1,0 +1,49 @@
+#!/bin/bash
+# Fail the build, with the reason, when the image would not work. Cheaper
+# than finding out after flashing a stick.
+set -uo pipefail
+
+FW=/lib/firmware
+APP=/usr/bin/openaircare
+fail=0
+
+bad() { echo "E: OpenAirCare: $*" >&2; fail=1; }
+warn() { echo "W: OpenAirCare: $*" >&2; }
+has() { compgen -G "$1" >/dev/null; }
+
+# --- the app
+[[ -x "$APP" ]] || bad "$APP is missing"
+missing=$(ldd "$APP" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')
+[[ -z "$missing" ]] || bad "the app needs libraries that are not in the image: $missing"
+caps=$(getcap "$APP" 2>/dev/null)
+[[ "$caps" == *cap_net_admin* && "$caps" == *cap_net_raw* ]] || bad "$APP has no Bluetooth socket permission (getcap: ${caps:-none})"
+
+# Without its fonts the app opens a window with no text in it.
+[[ -f /usr/share/openaircare/resources/makepad_widgets/resources/IBMPlexSans-Text.ttf ]]   || bad "the app's fonts are not in /usr/share/openaircare/resources"
+
+# --- Bluetooth identity
+grep -Eqi '^[[:space:]]*DeviceID[[:space:]]*=[[:space:]]*bluetooth:004C:0000:0000' /etc/bluetooth/main.conf \
+  || bad "/etc/bluetooth/main.conf does not set the Apple vendor ID"
+
+# --- Bluetooth firmware, one check per chip vendor. A package that moved
+# its files to another package in a new Debian release shows up here.
+has "$FW/intel/ibt-*" || bad "no Intel Bluetooth firmware ($FW/intel/ibt-*)"
+has "$FW/rtl_bt/*" || bad "no Realtek Bluetooth firmware ($FW/rtl_bt)"
+has "$FW/qca/*" || bad "no Qualcomm Bluetooth firmware ($FW/qca)"
+{ has "$FW/mediatek/BT_*" || has "$FW/mediatek/*/BT_*"; } || bad "no MediaTek Bluetooth firmware ($FW/mediatek/**/BT_*)"
+has "$FW/brcm/*.hcd" || warn "no Broadcom Bluetooth firmware ($FW/brcm/*.hcd): those chips need a USB adapter"
+
+# --- the session
+for cmd in startx Xorg openbox xprop xset xsetroot xwininfo pactl wpctl rfkill bluetoothctl sudo; do
+  command -v "$cmd" >/dev/null || bad "command '$cmd' is not in the image"
+done
+for f in /usr/local/bin/openaircare-tty /usr/local/bin/openaircare-session /usr/local/bin/openaircare-volume; do
+  [[ -x "$f" ]] || bad "$f is missing or not executable"
+done
+[[ -e /etc/systemd/system/multi-user.target.wants/openaircare-rfkill.service ]] || bad "openaircare-rfkill.service is not enabled"
+
+if [[ "$fail" -ne 0 ]]; then
+  echo "E: OpenAirCare: image checks failed" >&2
+  exit 1
+fi
+echo "I: OpenAirCare: image checks passed"

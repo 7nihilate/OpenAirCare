@@ -1,0 +1,6 @@
+Explanation: Newest kernel and firmware, for Bluetooth chips in recent PCs.
+Explanation: Only used when build.sh enables backports.
+Explanation: linux-base is listed because the backports kernel pre-depends on it.
+Package: linux-image-* linux-base firmware-*
+Pin: release n=trixie-backports
+Pin-Priority: 900

@@ -1,0 +1,115 @@
+#!/bin/bash
+# The graphical session of the live image: a window manager, the volume
+# pin, and OpenAirCare. Run by startx from openaircare-tty. Changing the
+# display stack (for example to a Wayland kiosk) only touches this file.
+
+APP=/usr/bin/openaircare
+RESULT=$HOME/.openaircare-result
+MAX_CRASHES=3
+
+mark() {
+  timeout 2 sudo -n sh -c "echo 'OPENAIRCARE-LIVE: $1' > /dev/ttyS0" 2>/dev/null || true
+}
+
+export MAKEPAD_GPU=gl
+export OPENAIRCARE_LIVE=1
+
+# Boot menu switches (kernel command line).
+cmdline=" $(cat /proc/cmdline) "
+[[ "$cmdline" == *" openaircare.debug "* ]] && export RUST_LOG=debug
+[[ "$cmdline" == *" openaircare.safe "* ]] && export LIBGL_ALWAYS_SOFTWARE=1
+
+# High-resolution screens: the app scales by the X resource Xft.dpi.
+height=$(xwininfo -root 2>/dev/null | awk '/Height:/ { print $2; exit }')
+dpi=96
+[[ "${height:-0}" -ge 1500 ]] && dpi=144
+[[ "${height:-0}" -ge 2000 ]] && dpi=192
+# Written straight to the root window, where the app reads it.
+xprop -root -f RESOURCE_MANAGER 8s -set RESOURCE_MANAGER "Xft.dpi: $dpi"
+
+xset s off -dpms s noblank
+xsetroot -solid '#141414' -cursor_name left_ptr
+
+openbox &
+# Wait for the window manager: it only centres windows that open after it.
+for ((i = 0; i < 150; i++)); do
+  xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' && break
+  sleep 0.2
+done
+/usr/local/bin/openaircare-volume &
+
+# "on" when the firmware started this system with Secure Boot enforced.
+secure_boot() {
+  local var=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+  if [[ -r "$var" && "$(od -An -t u1 -j 4 -N 1 "$var" 2>/dev/null | tr -d ' ')" == 1 ]]; then
+    echo on
+  else
+    echo off
+  fi
+}
+
+# Ids of every window titled OpenAirCare. There can be more than one, and
+# the window manager reparents the one it shows, so check them all.
+app_windows() {
+  xwininfo -root -tree 2>/dev/null | awk '/"OpenAirCare"/ { print $1 }'
+}
+
+# Report on the serial port once the app has created its window (OpenGL
+# ES 3 works) and once it is on screen. On real hardware the two come a
+# second apart; under emulation the first frame can take many minutes.
+watch_window() {
+  local pid=$1 i id created=0
+  for ((i = 0; i < 1800; i++)); do
+    kill -0 "$pid" 2>/dev/null || return
+    for id in $(app_windows); do
+      if [[ "$created" == 0 ]]; then
+        mark "window created (secure boot $(secure_boot))"
+        created=1
+      fi
+      if xwininfo -id "$id" 2>/dev/null | grep -q 'Map State: IsViewable'; then
+        mark "window up (secure boot $(secure_boot))"
+        return
+      fi
+    done
+    sleep 1
+  done
+}
+
+crashes=0
+while :; do
+  started=$(date +%s)
+  "$APP" &
+  pid=$!
+  watch_window "$pid" &
+  watcher=$!
+  wait "$pid"
+  code=$?
+  kill "$watcher" 2>/dev/null
+  ran=$(($(date +%s) - started))
+
+  # The app's own Shut down / Restart buttons are already taking effect.
+  if [[ "$(systemctl is-system-running 2>/dev/null)" == stopping ]]; then
+    exit 0
+  fi
+  # Closed normally (or "Quit" on the safety notice): nothing else to do
+  # on this computer, so power off.
+  if [[ "$code" -eq 0 ]]; then
+    echo poweroff > "$RESULT"
+    exit 0
+  fi
+
+  echo "openaircare exited with status $code after $ran s" >&2
+  # Died at once: most likely the graphics driver. Software rendering
+  # works on any processor, so try that before giving up.
+  if [[ "$ran" -lt 5 && -z "${LIBGL_ALWAYS_SOFTWARE:-}" ]]; then
+    export LIBGL_ALWAYS_SOFTWARE=1
+    mark "retrying with software rendering"
+    continue
+  fi
+  crashes=$((crashes + 1))
+  if [[ "$crashes" -ge "$MAX_CRASHES" ]]; then
+    echo failed > "$RESULT"
+    exit 1
+  fi
+  mark "app crashed, restarting"
+done

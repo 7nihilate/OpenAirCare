@@ -1,0 +1,31 @@
+#!/bin/bash
+# Do at build time what the Setup tab (setup.sh) does on an installed
+# system, so the live session has nothing left to set up but pairing.
+set -euo pipefail
+
+SETUP=/usr/share/openaircare/setup.sh
+APP=/usr/bin/openaircare
+CONF=/etc/bluetooth/main.conf
+
+echo "I: OpenAirCare: Apple vendor ID in $CONF"
+(
+  # setup.sh only runs main() when executed, so sourcing gives its functions.
+  # shellcheck disable=SC1090
+  source "$SETUP"
+  mkdir -p /etc/bluetooth
+  [[ -e "$CONF" ]] || : > "$CONF"
+  tmp=$(mktemp)
+  patch_main_conf "$CONF" "$tmp"
+  install -m 644 -o root -g root "$tmp" "$CONF"
+  rm -f "$tmp"
+  [[ "$(current_device_id "$CONF")" == "$DEVICE_ID_VALUE" ]]
+)
+
+echo "I: OpenAirCare: Bluetooth socket permission on $APP"
+chmod 755 "$APP"
+setcap cap_net_raw,cap_net_admin+eip "$APP"
+
+echo "I: OpenAirCare: services"
+systemctl enable bluetooth.service openaircare-rfkill.service
+# Nothing in the image goes online or updates itself.
+systemctl mask apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer fstrim.timer

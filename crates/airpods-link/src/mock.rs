@@ -147,6 +147,7 @@ impl Transport for MockTransport {
             let entry = self.entry();
             HostStatus {
                 adapter_error: None,
+                adapter_name: Some("hci0".into()),
                 powered: true,
                 apple_identity: self.state.lock().unwrap().apple_identity,
                 socket_error: None,
