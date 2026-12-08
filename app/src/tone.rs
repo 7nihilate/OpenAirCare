@@ -1,6 +1,6 @@
-//! Pure-tone generator for the hearing test, rendered on Makepad's audio
-//! output thread. `ToneShared` is the UI-side handle: it holds the current
-//! command behind a mutex the audio callback polls once per buffer.
+//! Pure-tone generator for the hearing test, rendered on the audio output
+//! thread (see `audio.rs`). `ToneShared` is the UI-side handle: it holds the
+//! current command behind a mutex the audio callback polls once per buffer.
 //!
 //! Level model: the audiogram bands are in dB HL; the tone is rendered in
 //! dBFS. `db_hl_to_amp` converts using an *estimated* reference table for
@@ -10,8 +10,6 @@
 
 use std::f32::consts::{PI, TAU};
 use std::sync::{Arc, Mutex};
-
-use makepad_widgets::*;
 
 /// Which channel(s) a tone goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -124,6 +122,12 @@ impl ToneShared {
             c.amp = 0.0;
         }
     }
+
+    /// The current command, for the audio thread. `None` when the UI holds
+    /// the lock right now: the caller keeps its last copy instead of blocking.
+    pub fn try_snapshot(&self) -> Option<ToneCmd> {
+        self.0.try_lock().ok().map(|c| c.clone())
+    }
 }
 
 /// Renders `ToneCmd`s into sample buffers. Pure, so it is unit-testable.
@@ -169,40 +173,6 @@ impl ToneSynth {
             self.burst_pos += 1;
         }
     }
-}
-
-/// Hook the synth onto audio output 0 (whatever `use_audio_outputs` chose).
-pub fn install(cx: &mut Cx, shared: ToneShared) {
-    let mut synth = ToneSynth::default();
-    let mut cmd = ToneCmd::default();
-    let mut scratch_l: Vec<f32> = Vec::new();
-    let mut scratch_r: Vec<f32> = Vec::new();
-    cx.audio_output(0, move |info, buf| {
-        // Never block the audio thread: keep the last command if the UI
-        // happens to hold the lock.
-        if let Ok(c) = shared.0.try_lock() {
-            cmd = c.clone();
-        }
-        buf.zero();
-        let n = buf.frame_count();
-        let ch = buf.channel_count();
-        if n == 0 || ch == 0 {
-            return;
-        }
-        scratch_l.resize(n, 0.0);
-        scratch_r.resize(n, 0.0);
-        synth.render(&cmd, info.sample_rate as f32, &mut scratch_l, &mut scratch_r);
-        if ch == 1 {
-            // Mono device: the ear selection cannot be honoured, so mix down.
-            let out = buf.channel_mut(0);
-            for i in 0..n {
-                out[i] = scratch_l[i] + scratch_r[i];
-            }
-        } else {
-            buf.channel_mut(0).copy_from_slice(&scratch_l);
-            buf.channel_mut(1).copy_from_slice(&scratch_r);
-        }
-    });
 }
 
 #[cfg(test)]

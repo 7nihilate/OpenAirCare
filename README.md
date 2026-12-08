@@ -1,4 +1,4 @@
-# OpenAirCare (Rust + Makepad, Linux)
+# OpenAirCare (Rust + egui, Linux)
 
 A Linux BlueZ configuration utility for Apple AirPods Pro audio transparency
 profiles.
@@ -50,7 +50,9 @@ It is a screening aid, not a clinical test:
   audible. Levels below roughly 10 dB HL sit near the Bluetooth codec's noise
   floor and are not reliable.
 - The AirPods must be the system's audio output (the A2DP sink). The tab
-  shows which output device will be used.
+  shows which output the tones go to: the default output of PipeWire or
+  PulseAudio, or the AirPods' own ALSA device (`bluez-alsa`) on a system
+  without a sound server.
 - While connected, the app switches the earbuds to Noise Cancellation and
   turns Hearing Health off for the duration of the test, and restores both
   afterwards.
@@ -110,7 +112,7 @@ openaircare/
                          104-byte Hearing Health codec) - no I/O, unit tested
   crates/airpods-link    BlueZ L2CAP transport (Linux) + session state machine,
                          plus a `mock` fake-AirPods for development on any OS
-  app/                   the Makepad UI
+  app/                   the egui UI
 ```
 
 ## Prerequisites (Linux)
@@ -134,26 +136,26 @@ openaircare/
    PSM 31 is refused (`Connection refused`), so audiogram/adjustments are
    unavailable and the Status page tells you so.
 4. Only one AACP client per host: quit other programs that manage the airpods when using this one.
-5. Build dependencies for Makepad (Ubuntu/Debian/Raspberry Pi OS):
+5. Build dependencies (Ubuntu/Debian/Raspberry Pi OS):
 
    ```bash
-   sudo apt-get install -y build-essential pkg-config clang libssl-dev \
-     libx11-dev libxcursor-dev libxkbcommon-dev libxrandr-dev libxi-dev libxinerama-dev \
-     libasound2-dev libpulse-dev libwayland-dev wayland-protocols \
-     libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libglx-dev libdrm-dev libgbm-dev \
-     mesa-vulkan-drivers libdbus-1-dev
+   sudo apt-get install -y build-essential pkg-config libasound2-dev libdbus-1-dev
    ```
 
-   (`libdbus-1-dev` is for the BlueZ D-Bus client used to find the AirPods.)
+   (`libasound2-dev` is for the hearing test's audio output, `libdbus-1-dev`
+   for the BlueZ D-Bus client used to find the AirPods. The window system and
+   OpenGL libraries are loaded when the app starts, so they are needed to run
+   it, not to build it.)
 
 ## Build & run
 
-Rust stable (see `rust-toolchain.toml`). Makepad is pulled from git at a
-pinned revision, so the first build takes a while.
+Rust stable (see `rust-toolchain.toml`). The UI is
+[egui](https://github.com/emilk/egui) (eframe) on its OpenGL renderer, which
+needs only OpenGL 2.0 or OpenGL ES 2.0 and an X11 or Wayland session.
 
 ```bash
 cd openaircare
-cargo test --workspace --features airpods-link/mock   # protocol + session tests
+cargo test --workspace --features airpods-link/mock,openaircare/mock   # protocol, session and app tests
 cargo run -p openaircare --release          # real BlueZ backend
 cargo run -p openaircare --features mock    # fake AirPods, no hardware
 ```
@@ -163,21 +165,26 @@ Environment knobs:
 | variable | effect |
 |---|---|
 | `RUST_LOG=debug` | log every AACP/ATT packet (hex) to stderr |
-| `MAKEPAD_GPU=gl` | force the OpenGL ES backend if Vulkan misbehaves |
-| `MAKEPAD=linux_direct` (build-time) | render straight to DRM/KMS without X11/Wayland (kiosk Pi) |
+| `LIBGL_ALWAYS_SOFTWARE=1` | draw with Mesa's software renderer when the graphics driver misbehaves (black or garbled window) |
 | `OPENAIRCARE_MOCK_FRESH=1` | with `--features mock`: start as a computer that was never set up, to try the Setup tab |
 | `OPENAIRCARE_ATT_SCAN=1` | "Reload from AirPods" also reads ATT handles 0x0001-0x0060 and logs them (find where a firmware keeps a value; diff two runs) |
 
 Settings (last audiogram / adjustments) are stored in
 `$XDG_CONFIG_HOME/openaircare/` (defaults to `~/.config/...`).
 
-## Raspberry Pi 5
+## Raspberry Pi
 
-Works the same; build natively on Raspberry Pi OS (64-bit, Bookworm or
-later). The default Wayland session uses the V3D Vulkan driver; if the window
-stays black try `MAKEPAD_GPU=gl`. On the X11 (openbox) session Makepad picks
-the OpenGL ES 3.1 V3D backend by itself. A clean `--release` build takes
-about 5 minutes on a Pi 5 (8 GB); the debug build of makepad about 10.
+Works the same on 64-bit Raspberry Pi OS (Bookworm or later), under Wayland
+or X11. The UI asks for no more than OpenGL ES 2.0, which the graphics
+drivers of every model provide (VideoCore IV on the Zero 2 W and the Pi 3,
+V3D on the Pi 4 and 5), and it redraws only when something changes, so it
+idles without using the CPU.
+
+Build natively on a Pi 4 or 5. A Zero 2 W has too little memory (512 MB) to
+compile the app: use the prebuilt `aarch64` release there.
+
+There is no direct-to-display (DRM/KMS) mode. For a kiosk without a desktop,
+run the app under a single-window Wayland compositor such as `cage`.
 
 ## Troubleshooting
 
