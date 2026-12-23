@@ -314,26 +314,27 @@ package_installed() {
   dpkg -s "$1" >/dev/null 2>&1
 }
 
+# What the app loads when it starts: BlueZ's D-Bus and ALSA for sound are
+# linked in, the X11 / Wayland and OpenGL libraries are opened by name.
 collect_runtime_packages() {
   ASOUND_PKG=$(pick_asound_package)
   RUNTIME_PKGS=(
     bluez
     libcap2-bin
     libdbus-1-3
-    libpulse0
     libx11-6
+    libx11-xcb1
+    libxcb1
     libxcursor1
-    libxkbcommon0
-    libxrandr2
     libxi6
+    libxrender1
+    libxkbcommon0
+    libxkbcommon-x11-0
     libwayland-client0
-    libwayland-cursor0
     libwayland-egl1
     libegl1
     libgl1
     libgles2
-    libgbm1
-    libdrm2
     "$ASOUND_PKG"
   )
 }
@@ -534,7 +535,7 @@ install_desktop_entry() {
 Type=Application
 Name=OpenAirCare
 Comment=AirPods Pro hearing settings
-Exec=env MAKEPAD_GPU=gl $bin_q
+Exec=$bin_q
 Path=$(dirname "$BIN")
 Icon=audio-headphones
 Terminal=false
@@ -797,7 +798,6 @@ launch_app() {
   if [[ -n "$BIN" ]]; then
     echo "You can also open OpenAirCare from the app menu later."
     if confirm "Start OpenAirCare now?"; then
-      export MAKEPAD_GPU="${MAKEPAD_GPU:-gl}"
       exec "$BIN"
     fi
     return

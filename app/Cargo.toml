@@ -18,4 +18,18 @@ log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 env_logger = "0.11"
-makepad-widgets = { git = "https://github.com/makepad/makepad", rev = "152b11f20a8cf8e81bfd0086210cb9b0269c51e9" }
+# egui on the OpenGL (glow) renderer: it needs only OpenGL 2.0 / OpenGL ES 2.0,
+# so it runs on old GPUs, a Raspberry Pi Zero 2 W and Mesa's software renderer.
+# The default wgpu renderer needs Vulkan or OpenGL ES 3.
+eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "default_fonts", "clipboard"] }
+# Audio output for the hearing test. No extra features: plain ALSA on Linux,
+# which PipeWire and PulseAudio both serve through their ALSA plugin.
+cpal = "0.18"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Not called from this crate. eframe is built without its default features
+# (they pull in the wgpu renderer), which also drops two winit features a
+# Linux desktop needs: loading libwayland at run time, so the app still starts
+# on a computer without it, and drawing the title bar itself on GNOME's
+# Wayland session, which draws none.
+winit = { version = "0.30.13", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }

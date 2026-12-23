@@ -48,7 +48,7 @@ If the window does not open, a library is missing: use the terminal setup below.
 | `Connection refused` on the Hearing Health channel | On the Setup tab, check that Bluetooth shows as done, then remove the pairing and pair the AirPods again. Quit any other AirPods app first. |
 | `Permission denied` | Run `./setup.sh` again. If this folder is on a USB stick or another protected disk, move it into your home directory and run setup from there. |
 | AirPods drop after a few seconds | Turn on **Reconnect automatically** in the app. |
-| Black or blank window | The app menu entry already works around this. From a terminal: `MAKEPAD_GPU=gl ./openaircare` |
+| Black or garbled window | The graphics driver is at fault. Draw without it: `LIBGL_ALWAYS_SOFTWARE=1 ./openaircare` |
 | Missing library, or the app does not start | Run `./setup.sh`. |
 
 ## Manual setup
@@ -59,10 +59,10 @@ Install the runtime libraries (on older Ubuntu or Debian, use `libasound2` if `l
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bluez libcap2-bin libdbus-1-3 libasound2t64 libpulse0 \
-  libx11-6 libxcursor1 libxkbcommon0 libxrandr2 libxi6 \
-  libwayland-client0 libwayland-cursor0 libwayland-egl1 \
-  libegl1 libgl1 libgles2 libgbm1 libdrm2
+sudo apt-get install -y bluez libcap2-bin libdbus-1-3 libasound2t64 \
+  libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrender1 \
+  libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-egl1 \
+  libegl1 libgl1 libgles2
 ```
 
 Allow the app to open Bluetooth sockets, and add your user to the `bluetooth` group (log out and back in so the group applies):
@@ -98,7 +98,7 @@ bluetoothctl connect XX:XX:XX:XX:XX:XX
 Start the app from the unpacked folder:
 
 ```bash
-MAKEPAD_GPU=gl ./openaircare
+./openaircare
 ```
 
 When you are finished configuring and do not want the computer to keep identifying as Apple, remove the `DeviceID` line and run `sudo systemctl restart bluetooth`. `./setup.sh --undo` does this if setup saved the previous file.

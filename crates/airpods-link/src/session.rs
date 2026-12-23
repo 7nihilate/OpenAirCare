@@ -3,7 +3,7 @@
 //!
 //! * UI -> session: [`SessionHandle::send`] (sync, non-blocking).
 //! * session -> UI: the `emit` callback receives [`SessionEvent`]s. The
-//!   Makepad app wraps it in `Cx::post_action`.
+//!   app puts them on a channel and asks egui for a repaint.
 //!
 //! Hearing-aid writes are read-modify-write over the last buffer read from
 //! the device and are debounced (100 ms) so slider drags do not flood the
